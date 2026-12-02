@@ -13,6 +13,10 @@ const { CardError, TOKEN_RE, UUID_RE, formatCardNumber, fetchAllRows } = cardSer
 // Même convention que le code de présence existant (sessionService.createSession)
 const todayString = () => new Date().toISOString().split('T')[0];
 
+// Méthodes : valeur en base -> libellé du cahier des charges
+const METHOD_LABELS = { code: 'CODE', card: 'QR_SCAN', manual: 'MANUEL', auto_mark: 'AUTO' };
+const methodLabel = (m) => METHOD_LABELS[m] || (m ? String(m).toUpperCase() : null);
+
 const STUDENT_COLUMNS = 'id, full_name, branch, level, profile_image_url, deleted_at, services(id, name)';
 
 const result = (outcome, message, extra = {}) => ({
@@ -22,80 +26,58 @@ const result = (outcome, message, extra = {}) => ({
   ...extra,
 });
 
-// Informations affichées à l'administrateur : le strict nécessaire pour contrôler la personne
 const studentInfo = (student, card) => ({
+  id: student.id,
   fullName: student.full_name,
   photoUrl: student.profile_image_url || null,
   branch: student.branch || null,
   serviceName: student.services?.name || null,
   level: student.level ?? null,
   cardNumber: formatCardNumber(card.serial_no),
+  matricule: formatCardNumber(card.serial_no),
 });
 
-const alreadyResult = (row, info) => {
-  const previous = { status: row.status, method: row.method || null, at: row.scanned_at || null };
-  if (row.status === 'present') {
-    return result('already_present', 'Cet étudiant est déjà marqué présent pour cette séance', { student: info, previous });
+function alreadyResult(prev, info) {
+  const previous = { status: prev.previous_status, method: methodLabel(prev.previous_method), at: prev.previous_at };
+  if (prev.previous_method === 'card') {
+    return result('already_present', 'Présence déjà enregistrée.', { student: info, previous });
   }
-  if (row.status === 'late') {
-    return result('already_present', 'Cet étudiant est déjà enregistré en retard pour cette séance', { student: info, previous });
+  if (prev.previous_status === 'late') {
+    return result('already_present', 'Cet étudiant est déjà enregistré en retard pour cette séance.', { student: info, previous });
   }
-  return result('already_present', 'Cet étudiant a déjà un enregistrement pour cette séance', { student: info, previous });
-};
-
-const findRows = async (studentId, sessionId) => {
-  const { data, error } = await supabase
-    .from('attendance')
-    .select('id, status, method, scanned_at')
-    .eq('student_id', studentId)
-    .eq('session_id', sessionId);
-  if (error) throw error;
-  return data || [];
-};
-
-// Une ligne qui compte comme "déjà pointé" : tout sauf "absent" (présent d'abord, puis le reste)
-const pickMarked = (rows) =>
-  rows.find((r) => r.status === 'present') || rows.find((r) => r.status !== 'absent') || null;
+  return result('already_present', 'Cet étudiant est déjà marqué présent pour cette séance.', { student: info, previous });
+}
 
 // ---------------------------------------------------------------------------
-// Scan d'une carte
+// Scan d'une carte par un administrateur (son téléphone sert de lecteur).
+// Le navigateur n'enregistre rien lui-même : toutes les vérifications sont ici.
 // ---------------------------------------------------------------------------
-async function scanCard({ sessionId, token }) {
+async function scanCard({ sessionId, token, admin }) {
   if (!UUID_RE.test(String(sessionId || ''))) throw new CardError(400, 'Séance invalide');
   if (typeof token !== 'string' || !TOKEN_RE.test(token)) {
-    return result('invalid_card', 'Carte inconnue ou invalide');
+    return result('invalid_card', 'QR code invalide : ce n\'est pas une carte de l\'Académie.');
   }
 
-  // 1. La séance : elle doit exister et être celle du jour (même esprit que l'expiration du code)
+  // 1. La séance : elle doit exister et être celle du jour
   const { data: session, error: sessionError } = await supabase
     .from('sessions')
     .select('id, date, level')
     .eq('id', sessionId)
     .maybeSingle();
   if (sessionError) throw sessionError;
-  if (!session) return result('session_not_found', 'Aucune séance active sélectionnée');
+  if (!session) return result('session_not_found', 'Séance introuvable.');
   if (session.date !== todayString()) {
-    return result('session_closed', "Cette séance n'est plus ouverte au pointage (séance d'un autre jour)");
+    return result('session_closed', "Cette séance est fermée (séance d'un autre jour).");
   }
 
-  // 2. La carte
-  const { data: card, error: cardError } = await supabase
-    .from('student_cards')
-    .select('student_id, serial_no, status')
-    .eq('verify_token', token)
-    .maybeSingle();
-  if (cardError) {
-    if (cardError.code === '42P01' || cardError.code === 'PGRST205') {
-      throw new CardError(503, "La fonctionnalité carte étudiant n'est pas encore initialisée.");
-    }
-    throw cardError;
-  }
-  if (!card) return result('invalid_card', 'Carte inconnue ou invalide');
+  // 2. La carte (recherche par empreinte du jeton, jamais en clair)
+  const { card, replaced } = await cardService.findCardByToken(token);
+  if (!card && replaced) return result('revoked', 'Carte révoquée : elle a été remplacée. Pointage refusé.');
+  if (!card) return result('invalid_card', 'Carte inconnue ou invalide.');
 
   const cardNumber = formatCardNumber(card.serial_no);
-  if (card.status === 'revoked') {
-    return result('revoked', 'Carte désactivée', { card: { cardNumber } });
-  }
+  if (card.status === 'revoked') return result('revoked', 'Carte révoquée. Pointage refusé.', { card: { cardNumber } });
+  if (card.status === 'suspended') return result('suspended', 'Carte suspendue. Pointage refusé.', { card: { cardNumber } });
 
   // 3. L'étudiant
   const { data: student, error: studentError } = await supabase
@@ -104,92 +86,45 @@ async function scanCard({ sessionId, token }) {
     .eq('id', card.student_id)
     .maybeSingle();
   if (studentError) throw studentError;
-  if (!student || student.deleted_at) {
-    return result('invalid_card', 'Carte invalide : étudiant non actif', { card: { cardNumber } });
-  }
+  if (!student) return result('student_not_found', 'Étudiant introuvable.', { card: { cardNumber } });
+  if (student.deleted_at) return result('inactive', 'Étudiant inactif : pointage refusé.', { card: { cardNumber } });
   const info = studentInfo(student, card);
 
-  // 4. Éligibilité : même règle que le code de présence (séance réservée à un niveau)
+  // 4. Éligibilité : même règle que le code de présence
   if (session.level !== null && student.level !== session.level) {
     return result(
       'not_eligible',
-      `Cet étudiant est de niveau ${student.level} ; cette séance est réservée au niveau ${session.level}`,
+      `Étudiant non autorisé pour cette séance : niveau ${student.level}, séance réservée au niveau ${session.level}.`,
       { student: info }
     );
   }
 
-  // 5. Déjà pointé (par code, par carte ou à la main) ?
-  const rows = await findRows(student.id, session.id);
-  const marked = pickMarked(rows);
-  if (marked) return alreadyResult(marked, info);
-
-  // 6. Enregistrement. Une absence posée automatiquement à l'expiration du code est remplacée
-  //    par la présence (même procédé que la présence assistée : suppression puis insertion).
-  const absentRows = rows.filter((r) => r.status === 'absent');
-  const scannedAt = new Date().toISOString();
-  const record = {
-    student_id: student.id,
-    session_id: session.id,
-    status: 'present',
-    date: session.date,
-    scanned_at: scannedAt,
-    method: 'card',
-  };
-
-  if (absentRows.length) {
-    const { error: deleteError } = await supabase
-      .from('attendance')
-      .delete()
-      .in('id', absentRows.map((r) => r.id));
-    if (deleteError) throw deleteError;
+  // 5 + 6. Enregistrement atomique (même fonction et même règle d'unicité que le code)
+  const { data, error } = await supabase.rpc('record_attendance', {
+    p_student_id: student.id,
+    p_session_id: session.id,
+    p_date: session.date,
+    p_method: 'card',
+    p_status: 'present',
+    p_recorded_by: admin?.id && UUID_RE.test(admin.id) ? admin.id : null,
+    p_lat: null,
+    p_lng: null,
+  });
+  if (error) {
+    console.error('Erreur technique pointage par carte:', error.code, error.message);
+    if (error.code === 'PGRST202' || error.code === '42883') {
+      throw new CardError(503, 'Le pointage par carte n\'est pas encore initialisé (migration 02 à exécuter).');
+    }
+    throw error;
   }
+  const row = Array.isArray(data) ? data[0] : data;
+  if (row?.outcome === 'already') return alreadyResult(row, info);
 
-  const { error: insertError } = await supabase.from('attendance').insert(record);
-
-  if (!insertError) {
-    return result(absentRows.length ? 'upgraded' : 'recorded', 'Présence enregistrée avec succès', {
-      student: info,
-      scannedAt,
-    });
-  }
-
-  // --- Échec de l'insertion ---
-  // Scan simultané par un autre appareil : la présence existe déjà, rien à restaurer
-  const again = pickMarked(await findRows(student.id, session.id));
-  if (again) return alreadyResult(again, info);
-
-  // On remet l'absence qu'on venait de retirer, pour ne rien perdre
-  if (absentRows.length) {
-    const restore = absentRows.map((r) => ({
-      student_id: student.id,
-      session_id: session.id,
-      status: 'absent',
-      date: session.date,
-      scanned_at: r.scanned_at,
-      method: r.method,
-    }));
-    const { error: restoreError } = await supabase.from('attendance').insert(restore);
-    if (restoreError) console.error('⚠️ Absence non restaurée après échec du pointage par carte:', restoreError.message);
-  }
-
-  console.error('Erreur technique pointage par carte:', insertError.code, insertError.message);
-
-  if (insertError.code === '23505') {
-    // Doublon qui ne concerne pas la présence (ex. table des classements)
-    return result(
-      'technical',
-      "Impossible d'enregistrer la présence (erreur de classement côté base). Utilisez la présence assistée et prévenez le développeur.",
-      { student: info, reason: /student_rankings/.test(insertError.message || '') ? 'rankings' : 'duplicate' }
-    );
-  }
-  if (insertError.code === '23514') {
-    return result(
-      'technical',
-      'Impossible d\'enregistrer la présence : la base refuse la méthode « card ». Prévenez le développeur.',
-      { student: info, reason: 'method' }
-    );
-  }
-  throw insertError;
+  return result(row?.outcome === 'upgraded' ? 'upgraded' : 'recorded', 'Présence enregistrée avec succès !', {
+    student: info,
+    scannedAt: row?.recorded_at || new Date().toISOString(),
+    method: 'QR_SCAN',
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -202,7 +137,7 @@ const summarize = (rows) => {
     else if (r.status === 'late') counts.late += 1;
     else if (r.status === 'absent') counts.absent += 1;
     if (r.status === 'present' || r.status === 'late') {
-      const method = r.method || 'inconnu';
+      const method = methodLabel(r.method) || 'INCONNU';
       counts.byMethod[method] = (counts.byMethod[method] || 0) + 1;
     }
   }
@@ -255,12 +190,20 @@ async function getSessionAttendance(sessionId) {
 
   const { data: present, error } = await supabase
     .from('attendance')
-    .select('status, method, scanned_at, students(id, full_name, branch, level, profile_image_url, services(name))')
+    .select('status, method, scanned_at, recorded_by, students(id, full_name, branch, level, profile_image_url, services(name))')
     .eq('session_id', sessionId)
     .in('status', ['present', 'late'])
     .order('scanned_at', { ascending: false })
     .limit(300);
   if (error) throw error;
+
+  // Nom de l'administrateur qui a pointé (scan de carte, pointage manuel)
+  const adminIds = [...new Set((present || []).map((a) => a.recorded_by).filter(Boolean))];
+  let adminNames = new Map();
+  if (adminIds.length) {
+    const { data: admins } = await supabase.from('users').select('id, name').in('id', adminIds);
+    adminNames = new Map((admins || []).map((u) => [u.id, u.name]));
+  }
 
   return {
     session: {
@@ -279,10 +222,11 @@ async function getSessionAttendance(sessionId) {
       serviceName: a.students?.services?.name || null,
       level: a.students?.level ?? null,
       status: a.status,
-      method: a.method || null,
+      method: methodLabel(a.method),
+      recordedBy: a.recorded_by ? adminNames.get(a.recorded_by) || 'Administrateur' : null,
       scannedAt: a.scanned_at,
     })),
   };
 }
 
-module.exports = { scanCard, listScannableSessions, getSessionAttendance };
+module.exports = { scanCard, listScannableSessions, getSessionAttendance, methodLabel };

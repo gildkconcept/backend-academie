@@ -35,7 +35,8 @@ router.get('/admin-history', roleMiddleware('superadmin'), getAdminSessionHistor
 router.get('/all-history', roleMiddleware('superadmin'), getAllSessionsHistory);
 
 // GET - Détails d'une session spécifique
-router.get('/:sessionId/details', getSessionDetails);
+// Détails d'une session (code, position GPS, liste des présents avec téléphones) : superadmin uniquement
+router.get('/:sessionId/details', roleMiddleware('superadmin'), getSessionDetails);
 
 // POST - Marquer les absents automatiquement (superadmin)
 router.post('/mark-absent', roleMiddleware('superadmin'), markAbsent);

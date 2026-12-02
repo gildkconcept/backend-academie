@@ -1,9 +1,10 @@
 // routes/liveRoutes.js
 const express = require('express');
 const router = express.Router();
-const rateLimit = require('express-rate-limit');
+const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
 const { authMiddleware, roleMiddleware } = require('../middleware/auth');
 const supabase = require('../config/supabase');
+const { fetchAll } = require('../utils/fetchAll');
 
 // Appliquer authMiddleware à toutes les routes
 router.use(authMiddleware);
@@ -17,147 +18,92 @@ router.use(authMiddleware);
 // du même réseau (contrairement à un rate limit par IP).
 const heartbeatLimiter = rateLimit({
   windowMs: 90 * 1000,
-  max: 1,
+  max: 2, // deux onglets ouverts ne doivent pas déclencher d'erreur
   standardHeaders: true,
   legacyHeaders: false,
-  keyGenerator: (req) => req.user?.id || req.ip,
+  keyGenerator: (req) => req.user?.id || ipKeyGenerator(req.ip),
   message: { error: 'Heartbeat trop fréquent, réessayez dans quelques secondes.' },
 });
 
-// ==================== 🔧 FIX : NETTOYAGE PÉRIODIQUE UNIQUE ====================
-// Avant : chaque heartbeat (donc potentiellement 100+ fois en parallèle)
-// déclenchait un SELECT + UPDATE sur toute la table online_users pour
-// nettoyer les inactifs. Ça multipliait la charge Supabase inutilement.
-// Maintenant : un seul job tourne toutes les 60 secondes, quel que soit
-// le nombre d'utilisateurs connectés.
+// ==================== NETTOYAGE PÉRIODIQUE ====================
+// Le passage « hors ligne » des inactifs est fait par la tâche automatique
+// jobs/onlineCleanup (une seule fois par minute pour tout le serveur).
 const INACTIVITY_THRESHOLD_MS = 3 * 60 * 1000; // 3 min (marge sur le cycle de 2 min)
 
 async function cleanupInactiveUsers() {
-  try {
-    const threshold = new Date(Date.now() - INACTIVITY_THRESHOLD_MS).toISOString();
-
-    const { data: inactiveUsers, error: selectError } = await supabase
-      .from('online_users')
-      .select('user_id, user_name')
-      .lt('last_seen', threshold)
-      .eq('is_online', true);
-
-    if (selectError) {
-      console.error('Erreur récupération utilisateurs inactifs:', selectError);
-      return;
-    }
-
-    if (inactiveUsers && inactiveUsers.length > 0) {
-      console.log(`🗑️ Nettoyage périodique: ${inactiveUsers.length} utilisateur(s) marqué(s) hors ligne`);
-      await supabase
-        .from('online_users')
-        .update({ is_online: false })
-        .lt('last_seen', threshold)
-        .eq('is_online', true);
-    }
-  } catch (error) {
-    console.error('Erreur cleanupInactiveUsers:', error);
-  }
+  const threshold = new Date(Date.now() - INACTIVITY_THRESHOLD_MS).toISOString();
+  const { error } = await supabase
+    .from('online_users')
+    .update({ is_online: false })
+    .lt('last_seen', threshold)
+    .eq('is_online', true);
+  if (error) throw error;
 }
 
-// Démarre le job au chargement du module (une seule fois par process).
-setInterval(cleanupInactiveUsers, 60 * 1000);
+// ==================== PROFIL EN MÉMOIRE ====================
+// Le nom, la photo, le service et le niveau changent rarement : on les garde
+// 10 minutes en mémoire au lieu de relire la base à chaque battement de cœur.
+const PROFILE_TTL_MS = 10 * 60 * 1000;
+const profileCache = new Map();
 
-// POST - Heartbeat (garder la session active)
+async function getProfile(user) {
+  const cached = profileCache.get(user.id);
+  if (cached && cached.expiresAt > Date.now()) return cached.profile;
+
+  let profile = { name: user.name || null, photo: null, serviceId: user.serviceId || null, level: user.level ?? null, branch: null };
+  if (user.role === 'student') {
+    const { data } = await supabase
+      .from('students')
+      .select('full_name, profile_image_url, service_id, level, branch')
+      .eq('id', user.id)
+      .maybeSingle();
+    if (data) profile = { name: data.full_name, photo: data.profile_image_url, serviceId: data.service_id, level: data.level, branch: data.branch };
+  } else {
+    const { data } = await supabase
+      .from('users')
+      .select('name, profile_image_url, service_id')
+      .eq('id', user.id)
+      .maybeSingle();
+    if (data) profile = { ...profile, name: data.name, photo: data.profile_image_url, serviceId: data.service_id };
+  }
+
+  if (profileCache.size > 20000) profileCache.clear();
+  profileCache.set(user.id, { profile, expiresAt: Date.now() + PROFILE_TTL_MS });
+  return profile;
+}
+
+// POST - Heartbeat : UNE seule écriture en base (fonction touch_online_user)
 router.post('/heartbeat', heartbeatLimiter, async (req, res) => {
   try {
     const userId = req.user.id;
-    const userRole = req.user.role;
-    const { currentPage, isOnline } = req.body;
+    const { currentPage, isOnline } = req.body || {};
 
-    const shouldBeOnline = isOnline !== false;
-
-    let userName = req.user.name;
-    let profileImageUrl = null;
-    let serviceId = null;
-    let level = null;
-    let branch = null;
-
-    if (userRole === 'student') {
-      const { data: student } = await supabase
-        .from('students')
-        .select('full_name, profile_image_url, service_id, level, branch')
-        .eq('id', userId)
-        .single();
-
-      if (student) {
-        userName = student.full_name;
-        profileImageUrl = student.profile_image_url;
-        serviceId = student.service_id;
-        level = student.level;
-        branch = student.branch;
-      }
-    } else {
-      const { data: user } = await supabase
-        .from('users')
-        .select('name, profile_image_url, service_id')
-        .eq('id', userId)
-        .single();
-
-      if (user) {
-        userName = user.name;
-        profileImageUrl = user.profile_image_url;
-        serviceId = user.service_id;
-      }
+    if (isOnline === false) {
+      await supabase.from('online_users').update({ is_online: false, last_seen: new Date().toISOString() }).eq('user_id', userId);
+      return res.json({ success: true });
     }
 
+    const profile = await getProfile(req.user);
+    const page = typeof currentPage === 'string' ? currentPage.slice(0, 60) : null;
+
+    const { data, error } = await supabase.rpc('touch_online_user', {
+      p_user_id: userId,
+      p_user_name: profile.name || req.user.name || req.user.username || 'Utilisateur',
+      p_user_role: req.user.role,
+      p_profile_image_url: profile.photo,
+      p_service_id: profile.serviceId,
+      p_level: profile.level,
+      p_branch: profile.branch,
+      p_current_page: page,
+    });
+    if (error) throw error;
+
+    const row = Array.isArray(data) ? data[0] : data;
     const now = new Date().toISOString();
-
-    const { data: existing } = await supabase
-      .from('online_users')
-      .select('id, connected_at')
-      .eq('user_id', userId)
-      .maybeSingle();
-
-    if (existing) {
-      let connectedAt = existing.connected_at;
-      if (shouldBeOnline && !connectedAt) {
-        connectedAt = now;
-      }
-
-      await supabase
-        .from('online_users')
-        .update({
-          last_seen: now,
-          current_page: currentPage || null,
-          is_online: shouldBeOnline,
-          connected_at: shouldBeOnline ? connectedAt : null,
-          user_name: userName,
-          profile_image_url: profileImageUrl,
-          service_id: serviceId,
-          level: level,
-          branch: branch
-        })
-        .eq('user_id', userId);
-    } else {
-      await supabase
-        .from('online_users')
-        .insert({
-          user_id: userId,
-          user_name: userName,
-          user_role: userRole,
-          profile_image_url: profileImageUrl,
-          service_id: serviceId,
-          level: level,
-          branch: branch,
-          is_online: shouldBeOnline,
-          connected_at: shouldBeOnline ? now : null,
-          last_seen: now,
-          current_page: currentPage || null
-        });
-    }
-
-    // 🔧 FIX : plus de nettoyage ici (voir job périodique ci-dessus)
-
-    res.json({ success: true, timestamp: now, connected_at: now });
+    res.json({ success: true, timestamp: now, connected_at: row?.connected_at || now });
   } catch (error) {
-    console.error('Erreur heartbeat:', error);
-    res.status(500).json({ error: error.message });
+    console.error('Erreur heartbeat:', error.message || error);
+    res.status(500).json({ error: 'Erreur serveur' });
   }
 });
 
@@ -192,7 +138,8 @@ router.get('/online-users', roleMiddleware('superadmin'), async (req, res) => {
       query = query.eq('branch', branch);
     }
 
-    const { data: users, error } = await query;
+    query = query.order('id'); // ordre stable pour la pagination
+    const { data: users, error } = await fetchAll(() => query);
     if (error) throw error;
 
     const serviceIds = [...new Set((users || []).map(u => u.service_id).filter(Boolean))];
@@ -312,3 +259,4 @@ router.post('/disconnect/:userId', async (req, res) => {
 });
 
 module.exports = router;
+module.exports.cleanupInactiveUsers = cleanupInactiveUsers;

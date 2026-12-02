@@ -231,21 +231,17 @@ const getDocumentDownloads = async (req, res) => {
     }
 };
 
-// Upload de fichier
-const uploadFile = async (req, res) => {
+// Upload de fichier (PDF dans "documents/", image de couverture dans "covers/")
+const makeUploadHandler = (folder) => async (req, res) => {
     try {
         if (!req.file) {
             return res.status(400).json({ error: 'Aucun fichier fourni' });
         }
 
-        console.log('📤 Upload du fichier:', req.file.originalname);
-        console.log('📏 Taille:', req.file.size, 'bytes');
-        console.log('📁 Type MIME:', req.file.mimetype);
+        console.log(`📤 Upload (${folder}) :`, req.file.originalname, '-', req.file.size, 'bytes -', req.file.mimetype);
 
-        const result = await DocumentService.uploadFile(req.file);
-        
-        console.log('✅ Fichier uploadé:', result.url);
-        
+        const result = await DocumentService.uploadFile(req.file, folder);
+
         res.json({
             success: true,
             url: result.url,
@@ -254,13 +250,14 @@ const uploadFile = async (req, res) => {
             path: result.path
         });
     } catch (error) {
-        console.error('❌ Erreur uploadFile:', error);
-        res.status(500).json({ 
-            error: error.message || 'Erreur lors de l\'upload',
-            details: error.stack
-        });
+        console.error(`❌ Erreur upload (${folder}):`, error);
+        // On ne renvoie plus la pile d'appels (stack) au navigateur
+        res.status(500).json({ error: 'Erreur lors de l\'upload' });
     }
 };
+
+const uploadFile = makeUploadHandler('documents');
+const uploadCoverFile = makeUploadHandler('covers');
 
 module.exports = {
     getAllDocuments,
@@ -274,6 +271,7 @@ module.exports = {
     getStats,
     getDocumentDownloads,
     uploadFile,
+    uploadCoverFile,
     upload,
     uploadCover
 };

@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const supabase = require('../config/supabase');
+const { fetchAll } = require('../utils/fetchAll');
 const { authMiddleware, roleMiddleware } = require('../middleware/auth');
 
 // ==================== MIDDLEWARE ====================
@@ -86,12 +87,13 @@ router.get('/quiz-manual', async (req, res) => {
     const { studentId } = req.query;
     
     // 1. Récupérer les étudiants sans téléphone
-    const { data: students, error: studentsError } = await supabase
+    const { data: students, error: studentsError } = await fetchAll(() => supabase
       .from('students')
       .select('id, full_name, username, level, service_id, phone, has_phone, maison_grace, branch')
       .is('deleted_at', null)
       .eq('has_phone', false)
-      .order('full_name');
+      .order('full_name')
+      .order('id'));
     
     if (studentsError) throw studentsError;
     
@@ -108,7 +110,7 @@ router.get('/quiz-manual', async (req, res) => {
     let manualNotes = [];
     if (studentId) {
       // Requête sans is_manual
-      const { data: notes, error: notesError } = await supabase
+      const { data: notes, error: notesError } = await fetchAll(() => supabase
         .from('quiz_results')
         .select(`
           id,
@@ -120,7 +122,8 @@ router.get('/quiz-manual', async (req, res) => {
           quiz:quizzes(id, title, level, start_date, end_date)
         `)
         .eq('student_id', studentId)
-        .order('submitted_at', { ascending: false });
+        .order('submitted_at', { ascending: false })
+      .order('id'));
       
       if (notesError) throw notesError;
       manualNotes = notes || [];

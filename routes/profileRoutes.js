@@ -25,28 +25,23 @@ router.put('/update', async (req, res) => {
   try {
     const userId = req.user.id;
     const userRole = req.user.role;
-    const { name, username, email, phone, baptized, maisonGrace, profileImageUrl } = req.body;
+    const { name, username, email, phone, baptized, maisonGrace } = req.body;
 
     const isAdmin = userRole === 'superadmin' || userRole === 'service_manager';
     const table = isAdmin ? 'users' : 'students';
-    const updateData = isAdmin
-      ? {
-          name,
-          username,
-          email: email || null,
-          profile_image_url: profileImageUrl || null,
-          updated_at: new Date().toISOString()
-        }
-      : {
-          full_name: name,
-          username,
-          email: email || null,
-          phone: phone || null,
-          baptized: baptized === true || baptized === 'true',
-          maison_grace: maisonGrace || null,
-          profile_image_url: profileImageUrl || null,
-          updated_at: new Date().toISOString()
-        };
+    // Seuls les champs ENVOYÉS sont modifiés : un champ absent du formulaire ne doit
+    // jamais effacer ce qui est en base (avant, la photo d'un admin et le téléphone
+    // d'un étudiant étaient remis à vide à chaque enregistrement du profil).
+    // La photo se change uniquement par /upload-photo et /delete-photo.
+    const updateData = { updated_at: new Date().toISOString() };
+    if (name !== undefined) updateData[isAdmin ? 'name' : 'full_name'] = name;
+    if (username !== undefined) updateData.username = username;
+    if (email !== undefined) updateData.email = email || null;
+    if (!isAdmin) {
+      if (phone !== undefined) updateData.phone = phone || null;
+      if (baptized !== undefined && baptized !== null) updateData.baptized = baptized === true || baptized === 'true';
+      if (maisonGrace !== undefined) updateData.maison_grace = maisonGrace || null;
+    }
 
     const { data, error } = await supabase
       .from(table)
@@ -135,22 +130,24 @@ router.post('/upload-photo', upload.single('file'), async (req, res) => {
       throw uploadError;
     }
 
-    // Récupérer l'URL publique
+    // Récupérer l'URL publique. Le fichier garde le même nom à chaque changement :
+    // le paramètre ?v= force le navigateur à afficher la nouvelle photo, pas l'ancienne en cache.
     const { data: urlData } = supabase.storage
       .from(BUCKET_NAME)
       .getPublicUrl(fileName);
+    const photoUrl = `${urlData.publicUrl}?v=${Date.now()}`;
 
-    console.log('✅ Upload OK - URL:', urlData.publicUrl);
+    console.log('✅ Upload OK - URL:', photoUrl);
 
     // Mettre à jour la base de données
     const { error: updateError } = await supabase
       .from(table)
-      .update({ profile_image_url: urlData.publicUrl })
+      .update({ profile_image_url: photoUrl })
       .eq('id', userId);
 
     if (updateError) throw updateError;
 
-    res.json({ success: true, url: urlData.publicUrl });
+    res.json({ success: true, url: photoUrl });
   } catch (error) {
     console.error('❌ Upload Error:', error);
     res.status(500).json({ error: error.message });
@@ -171,7 +168,7 @@ router.delete('/delete-photo', async (req, res) => {
       .single();
 
     if (user?.profile_image_url) {
-      const urlParts = user.profile_image_url.split('/');
+      const urlParts = user.profile_image_url.split('?')[0].split('/');
       const bucketIndex = urlParts.indexOf(BUCKET_NAME);
       if (bucketIndex !== -1) {
         const filePath = urlParts.slice(bucketIndex + 1).join('/');

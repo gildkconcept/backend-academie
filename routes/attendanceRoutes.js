@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const supabase = require('../config/supabase');
+const { fetchAll } = require('../utils/fetchAll');
 const { authMiddleware, roleMiddleware } = require('../middleware/auth');
 const { sanitizeStudent } = require('../utils/sanitize');
 
@@ -21,11 +22,12 @@ router.get('/student/:studentId', async (req, res) => {
       return res.status(403).json({ error: 'Accès non autorisé' });
     }
     
-    const { data, error } = await supabase
+    const { data, error } = await fetchAll(() => supabase
       .from('attendance')
       .select('*, sessions(*)')
       .eq('student_id', studentId)
-      .order('date', { ascending: false });
+      .order('date', { ascending: false })
+      .order('id'));
     
     if (error) throw error;
     res.json(data || []);
@@ -75,7 +77,8 @@ router.get('/by-date', roleMiddleware('superadmin'), async (req, res) => {
       query = query.eq('students.service_id', serviceId);
     }
     
-    const { data, error } = await query;
+    query = query.order('id'); // ordre stable pour la pagination
+    const { data, error } = await fetchAll(() => query);
     if (error) throw error;
     
     res.json((data || []).map(a => ({ ...a, students: sanitizeStudent(a.students) })));
@@ -124,7 +127,8 @@ router.get('/assisted', roleMiddleware('superadmin'), async (req, res) => {
       query = query.eq('level', session.level);
     }
     
-    const { data: students, error: studentsError } = await query;
+    query = query.order('id'); // ordre stable pour la pagination
+    const { data: students, error: studentsError } = await fetchAll(() => query);
     
     if (studentsError) {
       console.error('Erreur récupération étudiants:', studentsError);
@@ -134,10 +138,11 @@ router.get('/assisted', roleMiddleware('superadmin'), async (req, res) => {
     console.log(`📋 Étudiants sans téléphone trouvés (SQL): ${students?.length || 0}`);
     
     // 3. Récupérer les présences déjà enregistrées
-    const { data: existingAttendances, error: attendanceError } = await supabase
+    const { data: existingAttendances, error: attendanceError } = await fetchAll(() => supabase
       .from('attendance')
       .select('student_id, status')
-      .eq('session_id', sessionId);
+      .eq('session_id', sessionId)
+      .order('id'));
     
     if (attendanceError) {
       console.error('Erreur récupération présences:', attendanceError);
@@ -185,38 +190,41 @@ router.post('/assisted', roleMiddleware('superadmin'), async (req, res) => {
     console.log(`🔍 [Assisted] Enregistrement des présences pour la session: ${sessionId}`);
     console.log(`📋 ${attendances.length} présence(s) à enregistrer`);
     
-    const today = new Date().toISOString().split('T')[0];
+    const ALLOWED = new Set(['present', 'late', 'absent']);
+    const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (!UUID.test(String(sessionId)) || attendances.some(a => !UUID.test(String(a.studentId)) || !ALLOWED.has(a.status))) {
+      return res.status(400).json({ error: 'Données de présence invalides' });
+    }
+
+    const { data: session } = await supabase.from('sessions').select('id, date').eq('id', sessionId).maybeSingle();
+    if (!session) return res.status(404).json({ error: 'Séance introuvable' });
+
     const now = new Date().toISOString();
-    
-    const attendanceRecords = attendances.map(att => ({
-      student_id: att.studentId,
+    // Un étudiant n'apparaît qu'une fois (le dernier choix l'emporte)
+    const byStudent = new Map();
+    for (const att of attendances) byStudent.set(att.studentId, att.status);
+
+    const attendanceRecords = [...byStudent.entries()].map(([studentId, status]) => ({
+      student_id: studentId,
       session_id: sessionId,
-      status: att.status,
-      date: today,
+      status,
+      date: session.date,
       scanned_at: now,
-      method: 'manual'
+      method: 'manual',
+      recorded_by: req.user.id,
     }));
-    
-    const studentIds = attendances.map(att => att.studentId);
-    const { error: deleteError } = await supabase
-      .from('attendance')
-      .delete()
-      .eq('session_id', sessionId)
-      .in('student_id', studentIds);
-    
-    if (deleteError) {
-      console.error('Erreur suppression anciennes présences:', deleteError);
+
+    // Une seule ligne par étudiant et par séance : on met à jour au lieu de supprimer/réinsérer
+    for (let i = 0; i < attendanceRecords.length; i += 500) {
+      const { error: upsertError } = await supabase
+        .from('attendance')
+        .upsert(attendanceRecords.slice(i, i + 500), { onConflict: 'student_id,session_id' });
+      if (upsertError) {
+        console.error('Erreur enregistrement présences assistées:', upsertError);
+        return res.status(500).json({ error: 'Erreur lors de l\'enregistrement' });
+      }
     }
-    
-    const { error: insertError } = await supabase
-      .from('attendance')
-      .insert(attendanceRecords);
-    
-    if (insertError) {
-      console.error('Erreur insertion présences:', insertError);
-      return res.status(500).json({ error: 'Erreur lors de l\'enregistrement' });
-    }
-    
+
     console.log('✅ Présences enregistrées avec succès');
     res.json({ success: true, message: `${attendances.length} présence(s) enregistrée(s)` });
   } catch (error) {
@@ -232,10 +240,11 @@ router.get('/session/:sessionId/stats', roleMiddleware('superadmin'), async (req
   try {
     const { sessionId } = req.params;
     
-    const { data: attendances, error } = await supabase
+    const { data: attendances, error } = await fetchAll(() => supabase
       .from('attendance')
       .select('status')
-      .eq('session_id', sessionId);
+      .eq('session_id', sessionId)
+      .order('id'));
     
     if (error) throw error;
     
@@ -262,13 +271,14 @@ router.get('/session/:sessionId/students', roleMiddleware('superadmin'), async (
   try {
     const { sessionId } = req.params;
     
-    const { data: attendances, error } = await supabase
+    const { data: attendances, error } = await fetchAll(() => supabase
       .from('attendance')
       .select(`
         *,
         students(id, full_name, branch, level, phone)
       `)
-      .eq('session_id', sessionId);
+      .eq('session_id', sessionId)
+      .order('id'));
     
     if (error) throw error;
     

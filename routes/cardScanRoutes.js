@@ -59,7 +59,7 @@ router.post('/scan', scanLimiter, async (req, res) => {
   try {
     res.set('Cache-Control', 'no-store');
     const { sessionId, token } = req.body || {};
-    res.json(await scanService.scanCard({ sessionId, token }));
+    res.json(await scanService.scanCard({ sessionId, token, admin: req.user }));
   } catch (error) {
     handleError(res, error, 'scanCard');
   }

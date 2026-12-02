@@ -3,6 +3,7 @@ const router = express.Router();
 const { getQuizzes, getQuizById, submitQuiz, getMyResults } = require('../controllers/quizController');
 const { authMiddleware, roleMiddleware } = require('../middleware/auth');
 const supabase = require('../config/supabase');
+const { fetchAll } = require('../utils/fetchAll');
 
 // ==================== ROUTES STATIQUES EN PREMIER ====================
 router.get('/', getQuizzes);
@@ -97,7 +98,8 @@ router.get('/history', roleMiddleware('superadmin'), async (req, res) => {
     const { count: total, error: countError } = await countQuery;
     if (countError) throw countError;
 
-    const { data: allResults } = await supabase.from('quiz_results').select('percentage, student_id');
+    const { data: allResults } = await fetchAll(() => supabase.from('quiz_results').select('percentage, student_id')
+      .order('id'));
     const totalQuizzes = allResults?.length || 0;
     const averageScore = totalQuizzes > 0
       ? Math.round(allResults.reduce((acc, r) => acc + r.percentage, 0) / totalQuizzes) : 0;

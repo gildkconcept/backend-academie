@@ -16,14 +16,24 @@ const getQuizzes = async (req, res) => {
   }
 };
 
+const sendQuizError = (res, error, label) => {
+  if (error instanceof QuizService.QuizAccessError) {
+    return res.status(error.status).json({ error: error.message });
+  }
+  console.error(`Erreur ${label}:`, error);
+  res.status(500).json({ error: 'Erreur serveur' });
+};
+
 const getQuizById = async (req, res) => {
   try {
     const { id } = req.params;
-    const quiz = await QuizService.getQuizById(id);
+    // Un étudiant ne reçoit jamais les bonnes réponses
+    const quiz = req.user.role === 'student'
+      ? await QuizService.getQuizForStudent(id, req.user.id)
+      : await QuizService.getQuizById(id);
     res.json(quiz);
   } catch (error) {
-    console.error('Erreur getQuizById:', error);
-    res.status(500).json({ error: error.message });
+    sendQuizError(res, error, 'getQuizById');
   }
 };
 
@@ -31,13 +41,15 @@ const submitQuiz = async (req, res) => {
   try {
     const { id } = req.params;
     const { answers } = req.body;
+    if (req.user.role !== 'student') {
+      return res.status(403).json({ error: 'Seuls les étudiants peuvent répondre à un quiz' });
+    }
     const studentId = req.user.id;
     
     const result = await QuizService.submitQuiz(studentId, id, answers);
     res.json(result);
   } catch (error) {
-    console.error('Erreur submitQuiz:', error);
-    res.status(500).json({ error: error.message });
+    sendQuizError(res, error, 'submitQuiz');
   }
 };
 

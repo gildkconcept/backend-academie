@@ -1,5 +1,6 @@
 // models/StudentBadge.js
 const supabase = require('../config/supabase');
+const { fetchAll } = require('../utils/fetchAll');
 
 class StudentBadge {
   /**
@@ -56,14 +57,15 @@ class StudentBadge {
    * Récupérer les étudiants qui ont un badge spécifique
    */
   static async getStudentsByBadgeId(badgeId) {
-    const { data, error } = await supabase
+    const { data, error } = await fetchAll(() => supabase
       .from('student_badges')
       .select(`
         *,
         student:students(id, full_name, username, branch, level)
       `)
       .eq('badge_id', badgeId)
-      .order('awarded_at', { ascending: false });
+      .order('awarded_at', { ascending: false })
+      .order('id'));
     
     if (error) throw error;
     return data || [];

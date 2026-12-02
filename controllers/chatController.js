@@ -4,6 +4,7 @@ const ChatMessage = require('../models/ChatMessage');
 const Student = require('../models/Student');
 const User = require('../models/User');
 const supabase = require('../config/supabase');
+const { fetchAll } = require('../utils/fetchAll');
 
 // ==================== GROUPES ====================
 
@@ -363,10 +364,11 @@ const markAsRead = async (req, res) => {
     }
     
     // Récupérer tous les messages du groupe
-    const { data: messages, error: messagesError } = await supabase
+    const { data: messages, error: messagesError } = await fetchAll(() => supabase
       .from('chat_messages')
       .select('id')
-      .eq('group_id', groupId);
+      .eq('group_id', groupId)
+      .order('id'));
     
     if (messagesError) throw messagesError;
     

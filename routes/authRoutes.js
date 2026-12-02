@@ -1,6 +1,6 @@
 const express = require('express');
 const router = express.Router();
-const { login, verify, checkUsername, register, verifyRecovery, resetAccount } = require('../controllers/authController');
+const { login, logout, verify, checkUsername, register, verifyRecovery, resetAccount } = require('../controllers/authController');
 const { authMiddleware } = require('../middleware/auth');
 const rateLimit = require('express-rate-limit');
 
@@ -30,6 +30,7 @@ const resetLimiter = rateLimit({
 
 // Routes PUBLIQUES (accessibles sans authentification)
 router.post('/login', login);
+router.post('/logout', logout);
 router.post('/register', register);
 router.get('/check-username', checkUsername);
 router.post('/verify-recovery', recoveryLimiter, verifyRecovery);

@@ -12,6 +12,7 @@ const {
 } = require('../controllers/studentController');
 const { authMiddleware, roleMiddleware } = require('../middleware/auth');
 const supabase = require('../config/supabase');
+const { fetchAll } = require('../utils/fetchAll');
 const bcrypt = require('bcryptjs');
 const { sanitizeStudent, sanitizeStudents } = require('../utils/sanitize');
 
@@ -26,10 +27,11 @@ router.get('/', roleMiddleware('superadmin', 'service_manager'), getAllStudents)
 // GET - Branches uniques (pour les filtres)
 router.get('/branches', async (req, res) => {
   try {
-    const { data, error } = await supabase
+    const { data, error } = await fetchAll(() => supabase
       .from('students')
       .select('branch')
-      .is('deleted_at', null);
+      .is('deleted_at', null)
+      .order('id'));
     
     if (error) throw error;
     const branches = [...new Set(data.map(s => s.branch))].sort();
@@ -62,7 +64,8 @@ router.get('/with-stats', roleMiddleware('superadmin', 'service_manager'), async
       query = query.eq('branch', branch);
     }
     
-    const { data: students, error } = await query;
+    query = query.order('id'); // ordre stable pour la pagination
+    const { data: students, error } = await fetchAll(() => query);
     if (error) throw error;
     
     res.json(sanitizeStudents(students || []));
@@ -75,11 +78,12 @@ router.get('/with-stats', roleMiddleware('superadmin', 'service_manager'), async
 // GET - Récupérer les étudiants supprimés (soft delete)
 router.get('/deleted', roleMiddleware('superadmin'), async (req, res) => {
   try {
-    const { data, error } = await supabase
+    const { data, error } = await fetchAll(() => supabase
       .from('students')
       .select('*, services(id, name)')
       .not('deleted_at', 'is', null)
-      .order('deleted_at', { ascending: false });
+      .order('deleted_at', { ascending: false })
+      .order('id'));
     
     if (error) throw error;
     res.json(sanitizeStudents(data || []));
@@ -92,11 +96,12 @@ router.get('/deleted', roleMiddleware('superadmin'), async (req, res) => {
 // ✅ CORRIGÉ - Statistiques des étudiants sans téléphone (AVANT /:id)
 router.get('/no-phone-stats', roleMiddleware('superadmin'), async (req, res) => {
   try {
-    const { data, error } = await supabase
+    const { data, error } = await fetchAll(() => supabase
       .from('students')
       .select('id, full_name, service_id, level, branch, baptized, maison_grace')
       .is('phone', null)
-      .is('deleted_at', null);
+      .is('deleted_at', null)
+      .order('id'));
     
     if (error) throw error;
     
@@ -113,10 +118,11 @@ router.get('/no-phone-stats', roleMiddleware('superadmin'), async (req, res) => 
 // GET - Récupérer tous les IDs des étudiants (pour notifications)
 router.get('/all-ids', roleMiddleware('superadmin'), async (req, res) => {
   try {
-    const { data, error } = await supabase
+    const { data, error } = await fetchAll(() => supabase
       .from('students')
       .select('id')
-      .is('deleted_at', null);
+      .is('deleted_at', null)
+      .order('id'));
     
     if (error) throw error;
     res.json({ studentIds: data?.map(s => s.id) || [] });
@@ -135,11 +141,12 @@ router.get('/by-service', roleMiddleware('superadmin'), async (req, res) => {
       return res.status(400).json({ error: 'serviceId requis' });
     }
     
-    const { data, error } = await supabase
+    const { data, error } = await fetchAll(() => supabase
       .from('students')
       .select('id')
       .eq('service_id', serviceId)
-      .is('deleted_at', null);
+      .is('deleted_at', null)
+      .order('id'));
     
     if (error) throw error;
     res.json({ studentIds: data?.map(s => s.id) || [] });
@@ -158,11 +165,12 @@ router.get('/by-level', roleMiddleware('superadmin'), async (req, res) => {
       return res.status(400).json({ error: 'level requis' });
     }
     
-    const { data, error } = await supabase
+    const { data, error } = await fetchAll(() => supabase
       .from('students')
       .select('id')
       .eq('level', parseInt(level))
-      .is('deleted_at', null);
+      .is('deleted_at', null)
+      .order('id'));
     
     if (error) throw error;
     res.json({ studentIds: data?.map(s => s.id) || [] });

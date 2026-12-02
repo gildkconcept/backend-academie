@@ -3,6 +3,7 @@ const OnlineUser = require('../models/OnlineUser');
 const Student = require('../models/Student');
 const User = require('../models/User');
 const supabase = require('../config/supabase');
+const { fetchAll } = require('../utils/fetchAll');
 
 /**
  * POST - Envoyer un heartbeat (garder la session active)
@@ -187,10 +188,11 @@ const getConnectionStats = async (req, res) => {
     
     const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
     
-    const { data: connections, error } = await supabase
+    const { data: connections, error } = await fetchAll(() => supabase
       .from('online_users')
       .select('connected_at, user_role')
-      .gte('connected_at', since);
+      .gte('connected_at', since)
+      .order('id'));
     
     if (error) throw error;
     

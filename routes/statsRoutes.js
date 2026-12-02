@@ -1,19 +1,23 @@
 const express = require('express');
 const router = express.Router();
 const supabase = require('../config/supabase');
+const { fetchAll } = require('../utils/fetchAll');
 const { cacheMiddleware } = require('../middleware/cache');
-router.get('/global', cacheMiddleware(120), async (req, res) => {
+const { roleMiddleware } = require('../middleware/auth');
+router.get('/global', roleMiddleware('superadmin'), cacheMiddleware(120), async (req, res) => {
   try {
     // 1. Récupérer tous les étudiants
-    const { data: students } = await supabase
+    const { data: students } = await fetchAll(() => supabase
       .from('students')
       .select('id, service_id, level')
-      .is('deleted_at', null);
+      .is('deleted_at', null)
+      .order('id'));
 
     // 2. Récupérer toutes les présences
-    const { data: attendances } = await supabase
+    const { data: attendances } = await fetchAll(() => supabase
       .from('attendance')
-      .select('student_id, status, date');
+      .select('student_id, status, date')
+      .order('id'));
 
     // 3. Récupérer les services
     const { data: services } = await supabase
@@ -52,11 +56,12 @@ router.get('/global', cacheMiddleware(120), async (req, res) => {
     }
 
     const attendanceOverTime = await Promise.all(months.map(async (m) => {
-      const { data: monthlyAttendances } = await supabase
+      const { data: monthlyAttendances } = await fetchAll(() => supabase
         .from('attendance')
         .select('student_id, status')
         .gte('date', m.start)
-        .lte('date', m.end);
+        .lte('date', m.end)
+      .order('id'));
 
       const present = monthlyAttendances?.filter(a => a.status === 'present').length || 0;
       const total = monthlyAttendances?.length || 1;

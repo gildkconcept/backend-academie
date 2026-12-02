@@ -1,4 +1,5 @@
 const supabase = require('../config/supabase');
+const { fetchAll } = require('../utils/fetchAll');
 const { sanitizeStudent, sanitizeStudents } = require('../utils/sanitize');
 
 class Student {
@@ -19,7 +20,8 @@ class Student {
       query = query.eq('branch', filters.branch);
     }
     
-    const { data, error } = await query;
+    query = query.order('id'); // ordre stable pour la pagination
+    const { data, error } = await fetchAll(() => query);
     if (error) throw error;
     return sanitizeStudents(data);
   }

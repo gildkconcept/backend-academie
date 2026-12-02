@@ -1,4 +1,5 @@
 const supabase = require('../config/supabase');
+const { fetchAll } = require('../utils/fetchAll');
 
 class RankingService {
   static async getFairRanking(filters = {}) {
@@ -12,7 +13,8 @@ class RankingService {
       studentsQuery = studentsQuery.eq('level', parseInt(filters.level));
     }
     
-    const { data: students } = await studentsQuery;
+    studentsQuery = studentsQuery.order('id'); // ordre stable pour la pagination
+    const { data: students } = await fetchAll(() => studentsQuery);
     if (!students) return [];
     
     // Récupérer les services
@@ -28,7 +30,8 @@ class RankingService {
     });
     
     // Récupérer les résultats des quiz
-    const { data: quizResults } = await supabase.from('quiz_results').select('student_id, quiz_id, percentage');
+    const { data: quizResults } = await fetchAll(() => supabase.from('quiz_results').select('student_id, quiz_id, percentage')
+      .order('id'));
     const resultsMap = new Map();
     quizResults?.forEach(r => {
       if (!resultsMap.has(r.student_id)) resultsMap.set(r.student_id, new Map());
@@ -36,15 +39,17 @@ class RankingService {
     });
     
     // Récupérer TOUTES les sessions avec leur niveau
-    const { data: allSessions } = await supabase
+    const { data: allSessions } = await fetchAll(() => supabase
       .from('sessions')
-      .select('id, level');
+      .select('id, level')
+      .order('id'));
     
     // Récupérer les présences (étudiants qui ont scanné le code)
-    const { data: attendances } = await supabase
+    const { data: attendances } = await fetchAll(() => supabase
       .from('attendance')
       .select('student_id, session_id')
-      .eq('status', 'present');
+      .eq('status', 'present')
+      .order('id'));
     
     const presenceMap = new Map();
     attendances?.forEach(a => {

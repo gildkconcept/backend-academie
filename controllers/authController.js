@@ -1,4 +1,10 @@
 const AuthService = require('../services/authService');
+const { setAuthCookie, clearAuthCookie, extractToken } = require('../middleware/auth');
+
+// Le nouveau site envoie « X-Auth-Mode: cookie » : il ne reçoit plus le jeton
+// dans la réponse (il est seulement dans le cookie httpOnly). Les anciennes
+// versions du site, encore ouvertes dans un onglet, le reçoivent toujours.
+const wantsCookieOnly = (req) => String(req.headers['x-auth-mode'] || '').toLowerCase() === 'cookie';
 const { checkRateLimit, recordFailedAttempt, resetRateLimit } = require('../utils/rateLimitAuth');
 
 const login = async (req, res) => {
@@ -58,10 +64,11 @@ const login = async (req, res) => {
     console.log('✅ [CONTROLLER] Connexion réussie pour:', username);
     console.log('=========================================\n');
 
+    setAuthCookie(res, token);
     res.json({
       success: true,
       user: result.user,
-      token,
+      ...(wantsCookieOnly(req) ? {} : { token }),
     });
   } catch (error) {
     console.error('❌ [CONTROLLER] Erreur:', error);
@@ -71,7 +78,7 @@ const login = async (req, res) => {
 
 const verify = async (req, res) => {
   try {
-    const token = req.headers.authorization?.split(' ')[1];
+    const { token, source } = extractToken(req);
     if (!token) {
       return res.status(401).json({ error: 'Non autorisé' });
     }
@@ -101,17 +108,28 @@ const verify = async (req, res) => {
 
     const user = result.user;
 
+    // Passage en douceur à la connexion par cookie : un utilisateur déjà connecté
+    // avec l'ancien jeton (localStorage) reçoit son cookie sans se reconnecter.
+    if (source === 'header' && wantsCookieOnly(req)) {
+      setAuthCookie(res, token);
+    }
+
     // Récupérer la photo de profil
     const supabase = require('../config/supabase');
     let profile_image_url = null;
     let full_name = user.name;
     let level = user.level;
     let maison_grace = user.maisonGrace;
+    // Champs du formulaire « Mon profil » : sans eux, le formulaire s'ouvrait vide
+    // (baptême toujours « non », téléphone vide) et l'enregistrement les écrasait.
+    let baptized = null;
+    let phone = null;
+    let email = null;
 
     if (user.role === 'student') {
       const { data: student } = await supabase
         .from('students')
-        .select('profile_image_url, full_name, level, service_id, maison_grace')
+        .select('profile_image_url, full_name, level, service_id, maison_grace, baptized, phone, email')
         .eq('id', user.id)
         .single();
 
@@ -119,16 +137,20 @@ const verify = async (req, res) => {
       full_name = student?.full_name;
       level = student?.level;
       maison_grace = student?.maison_grace;
+      baptized = student?.baptized ?? null;
+      phone = student?.phone ?? null;
+      email = student?.email ?? null;
       user.serviceId = student?.service_id;
     } else {
       const { data: admin } = await supabase
         .from('users')
-        .select('profile_image_url, name')
+        .select('profile_image_url, name, email')
         .eq('id', user.id)
         .single();
 
       profile_image_url = admin?.profile_image_url;
       full_name = admin?.name;
+      email = admin?.email ?? null;
     }
 
     res.json({
@@ -140,13 +162,21 @@ const verify = async (req, res) => {
         serviceId: user.serviceId,
         level: level,
         maisonGrace: maison_grace,
-        profile_image_url: profile_image_url
+        profile_image_url: profile_image_url,
+        baptized,
+        phone,
+        email
       }
     });
   } catch (error) {
     console.error('Erreur verify:', error);
     res.status(500).json({ error: 'Erreur serveur' });
   }
+};
+
+const logout = async (req, res) => {
+  clearAuthCookie(res);
+  res.json({ success: true });
 };
 
 const checkUsername = async (req, res) => {
@@ -397,4 +427,5 @@ const resetAccount = async (req, res) => {
   }
 };
 
-module.exports = { login, verify, checkUsername, register, verifyRecovery, resetAccount };
+module.exports = {
+  logout, login, verify, checkUsername, register, verifyRecovery, resetAccount };

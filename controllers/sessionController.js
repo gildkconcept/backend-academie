@@ -1,4 +1,5 @@
 // controllers/sessionController.js
+const { fetchAll } = require('../utils/fetchAll');
 const SessionService = require('../services/sessionService');
 
 // Générer un code de présence
@@ -12,15 +13,9 @@ const generateCode = async (req, res) => {
     
     const session = await SessionService.createSession(lat, lng, radius, level);
     
-    // Planifier le marquage des absents dans 15 minutes
-    setTimeout(async () => {
-      try {
-        await SessionService.markAbsentAfterExpiration(session.id);
-      } catch (error) {
-        console.error('Erreur marquage absents:', error);
-      }
-    }, 15 * 60 * 1000);
-    
+    // Le marquage des absents est fait par la tâche automatique jobs/markAbsents
+    // (dès l'expiration du code, même si le serveur redémarre entre-temps).
+
     res.json({
       success: true,
       code: session.code,
@@ -32,21 +27,27 @@ const generateCode = async (req, res) => {
     });
   } catch (error) {
     console.error('Erreur generateCode:', error);
-    res.status(500).json({ error: error.message });
+    res.status(error.status || 500).json({ error: error.status ? error.message : 'Erreur serveur' });
   }
 };
 
 // Vérifier un code saisi par un étudiant
 const verifyCode = async (req, res) => {
   try {
-    const { code, lat, lng } = req.body;
+    if (req.user.role !== 'student') {
+      return res.status(403).json({ error: 'Seuls les étudiants pointent avec le code' });
+    }
+    const { code, lat, lng, accuracy } = req.body || {};
     const studentId = req.user.id;
-    
-    const result = await SessionService.verifyCode(studentId, code, lat, lng);
+
+    const result = await SessionService.verifyCode(studentId, code, lat, lng, accuracy);
     res.json({ success: true, ...result });
   } catch (error) {
-    console.error('Erreur verifyCode:', error);
-    res.status(400).json({ error: error.message });
+    if (!error.code || !['LOCATION_REQUIRED', 'TOO_FAR', 'ALREADY'].includes(error.code)) {
+      console.error('Erreur verifyCode:', error.message);
+    }
+    const status = error.code === 'ALREADY' ? 409 : 400;
+    res.status(status).json({ error: error.message, code: error.code || undefined });
   }
 };
 
@@ -190,13 +191,14 @@ const getSessionDetails = async (req, res) => {
     
     if (sessionError) throw sessionError;
     
-    const { data: attendance, error: attendanceError } = await supabase
+    const { data: attendance, error: attendanceError } = await fetchAll(() => supabase
       .from('attendance')
       .select(`
         *,
         students(id, full_name, branch, level, phone)
       `)
-      .eq('session_id', sessionId);
+      .eq('session_id', sessionId)
+      .order('id'));
     
     if (attendanceError) throw attendanceError;
     

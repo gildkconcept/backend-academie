@@ -21,6 +21,8 @@ class Notification {
       .single();
     
     if (error) throw error;
+    // Notification push sur le téléphone (en arrière-plan, jamais bloquant)
+    require('../services/pushService').pushForNotifications([data]);
     return data;
   }
 
@@ -34,11 +36,13 @@ class Notification {
       is_read: false
     }));
     
-    const { error } = await supabase
-      .from('notifications')
-      .insert(notificationsWithDates);
-    
-    if (error) throw error;
+    for (let i = 0; i < notificationsWithDates.length; i += 1000) {
+      const { error } = await supabase
+        .from('notifications')
+        .insert(notificationsWithDates.slice(i, i + 1000));
+      if (error) throw error;
+    }
+    require('../services/pushService').pushForNotifications(notificationsWithDates);
   }
 
   /**

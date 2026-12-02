@@ -9,7 +9,7 @@ const cardService = require('../services/cardService');
 
 const verifyLimiter = rateLimit({
   windowMs: 60 * 1000,
-  max: 60,
+  max: 300, // par adresse IP ; les appels passant par Vercel partagent souvent la même adresse
   standardHeaders: true,
   legacyHeaders: false,
   message: { valid: false, status: 'rate_limited', error: 'Trop de vérifications, réessayez dans une minute.' },

@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const supabase = require('../config/supabase');
+const { fetchAll } = require('../utils/fetchAll');
 const { roleMiddleware } = require('../middleware/auth');
 
 // Rapport mensuel
@@ -26,7 +27,8 @@ router.get('/monthly', roleMiddleware('superadmin'), async (req, res) => {
       studentsQuery = studentsQuery.eq('branch', branch);
     }
     
-    const { data: students, error: studentsError } = await studentsQuery;
+    studentsQuery = studentsQuery.order('id'); // ordre stable pour la pagination
+    const { data: students, error: studentsError } = await fetchAll(() => studentsQuery);
     
     if (studentsError) {
       console.error('Erreur students:', studentsError);
@@ -53,7 +55,8 @@ router.get('/monthly', roleMiddleware('superadmin'), async (req, res) => {
       attendanceQuery = attendanceQuery.eq('students.branch', branch);
     }
     
-    const { data: attendances, error: attendanceError } = await attendanceQuery;
+    attendanceQuery = attendanceQuery.order('id'); // ordre stable pour la pagination
+    const { data: attendances, error: attendanceError } = await fetchAll(() => attendanceQuery);
     
     if (attendanceError) {
       console.error('Erreur attendances:', attendanceError);

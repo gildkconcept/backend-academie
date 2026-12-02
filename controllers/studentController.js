@@ -97,6 +97,7 @@ const updateStudentLevel = async (req, res) => {
       changed_by: req.user.id,
       reason: reason || `Changement manuel par ${req.user.name}`
     });
+    require('../services/certificateService').onPromotion(id, oldLevel, parseInt(level), req.user);
     
     res.json({
       success: true,
@@ -140,6 +141,8 @@ const bulkPromote = async (req, res) => {
         changed_by: req.user.id,
         reason: reason || `Promotion en masse par ${req.user.name}`
       });
+      // Fin de niveau : attestation automatique (si les critères sont remplis)
+      require('../services/certificateService').onPromotion(studentId, oldLevels.get(studentId), parseInt(targetLevel), req.user);
     }
     
     res.json({

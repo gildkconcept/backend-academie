@@ -19,6 +19,10 @@ class AcademySession {
       .from('sessions')
       .select('*')
       .eq('code', code)
+      // Un même code à 6 chiffres peut réapparaître des mois plus tard :
+      // on prend toujours la séance la plus récente.
+      .order('created_at', { ascending: false })
+      .limit(1)
       .maybeSingle();
     
     if (error) throw error;
@@ -68,18 +72,13 @@ class AcademySession {
       method: 'auto_mark'
     }));
     
-    const { error } = await supabase
-      .from('attendance')
-      .insert(records);
-    
-    if (!error) return;
-
-    // Doublon (par exemple une carte scannée au même instant) : on reprend élève par élève
-    // en ignorant seulement les doublons, pour ne jamais perdre tout le marquage.
-    if (error.code !== '23505') throw error;
-    for (const record of records) {
-      const { error: oneError } = await supabase.from('attendance').insert(record);
-      if (oneError && oneError.code !== '23505') throw oneError;
+    // Insertion par paquets ; les étudiants déjà pointés (code, carte, manuel)
+    // sont ignorés grâce à l'index unique (student_id, session_id).
+    for (let i = 0; i < records.length; i += 500) {
+      const { error } = await supabase
+        .from('attendance')
+        .upsert(records.slice(i, i + 500), { onConflict: 'student_id,session_id', ignoreDuplicates: true });
+      if (error) throw error;
     }
   }
 

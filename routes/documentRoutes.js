@@ -19,6 +19,7 @@ router.get('/:id/downloads', roleMiddleware('superadmin'), documentController.ge
 router.get('/:id', roleMiddleware('superadmin'), documentController.getDocumentById);
 
 router.post('/upload', roleMiddleware('superadmin'), documentController.upload.single('file'), documentController.uploadFile);
+router.post('/upload-cover', roleMiddleware('superadmin'), documentController.uploadCover.single('file'), documentController.uploadCoverFile);
 router.post('/', roleMiddleware('superadmin'), documentController.createDocument);
 
 router.put('/:id', roleMiddleware('superadmin'), documentController.updateDocument);

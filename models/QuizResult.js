@@ -1,4 +1,5 @@
 const supabase = require('../config/supabase');
+const { fetchAll } = require('../utils/fetchAll');
 
 class QuizResult {
   static async findByStudentAndQuiz(studentId, quizId) {
@@ -43,11 +44,12 @@ class QuizResult {
   }
 
   static async getStudentResults(studentId) {
-    const { data, error } = await supabase
+    const { data, error } = await fetchAll(() => supabase
       .from('quiz_results')
       .select('*, quiz:quizzes(id, title, level, start_date, end_date)')
       .eq('student_id', studentId)
-      .order('submitted_at', { ascending: false });
+      .order('submitted_at', { ascending: false })
+      .order('id'));
     
     if (error) throw error;
     return data;

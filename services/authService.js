@@ -152,7 +152,7 @@ class AuthService {
   static async verifyToken(token) {
     let decoded;
     try {
-      decoded = jwt.verify(token, process.env.JWT_SECRET);
+      decoded = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
     } catch (jwtError) {
       // Ici : token expiré, signature invalide, malformé... un vrai
       // problème de token, pas d'infrastructure.

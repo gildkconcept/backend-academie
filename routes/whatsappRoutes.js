@@ -2,6 +2,7 @@
 const express = require('express');
 const router = express.Router();
 const supabase = require('../config/supabase');
+const { fetchAll } = require('../utils/fetchAll');
 const { authMiddleware, roleMiddleware } = require('../middleware/auth');
 
 // Toutes les routes nécessitent une authentification
@@ -36,7 +37,8 @@ router.get('/students', roleMiddleware('superadmin'), async (req, res) => {
       query = query.eq('baptized', baptized === 'true');
     }
     
-    const { data: students, error } = await query;
+    query = query.order('id'); // ordre stable pour la pagination
+    const { data: students, error } = await fetchAll(() => query);
     
     if (error) throw error;
     
@@ -86,7 +88,8 @@ router.post('/send', roleMiddleware('superadmin'), async (req, res) => {
         query = query.eq('level', parseInt(level));
       }
       
-      const { data, error } = await query;
+      query = query.order('id'); // ordre stable pour la pagination
+      const { data, error } = await fetchAll(() => query);
       if (error) throw error;
       students = data || [];
     } else if (recipients && recipients.length > 0) {
